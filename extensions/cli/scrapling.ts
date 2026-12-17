@@ -1,8 +1,8 @@
-import { readFile, mkdtemp } from 'node:fs/promises';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SITE_STRATEGY_MAPPINGS } from '../sites.js';
+import { isPreferredDomain, normalizeDomains, SITE_STRATEGY_MAPPINGS } from '../sites.js';
 import { normalizeMode, normalizeUrl, runProcess } from '../shared.js';
 import type {
   FetchStrategy,
@@ -13,7 +13,11 @@ import type {
   WebFetchProgress,
 } from '../types.js';
 
-export const SCRAPLING_COMMAND_TIMEOUT_MS = 180_000;
+export const SCRAPLING_COMMAND_TIMEOUT_MS: Record<FetchStrategy, number> = {
+  fetcher: 15_000,
+  stealthy: 30_000,
+  remote: 20_000,
+};
 export const DEFAULT_STRATEGIES: FetchStrategy[] = ['fetcher', 'stealthy'];
 
 const DEFAULT_STRATEGY_REASON =
@@ -68,11 +72,90 @@ def get_url(page):
     return getattr(page, 'url', None) or url
 
 
+async def fetch_remote():
+    import asyncio
+    import signal
+    from scrapling.fetchers import AsyncRemoteSession
+
+    reuse = os.environ.get('PI_WEBFETCH_REUSE_CONTEXT') == '1'
+    domains = json.loads(os.environ['PI_WEBFETCH_DOMAINS'])
+
+    async def restrict_navigation(tab):
+        # CDP pauses every document hop, including HTTP redirects. Playwright's
+        # page.route only sees the first request in a redirect chain.
+        from urllib.parse import urlsplit
+        from ipaddress import ip_address
+
+        def allowed(target):
+            parsed = urlsplit(target)
+            host = (parsed.hostname or '').removesuffix('.')
+            if parsed.scheme not in ('http', 'https'):
+                return False
+            for domain in domains:
+                if host == domain:
+                    return True
+                try:
+                    ip_address(domain)
+                except ValueError:
+                    if host.endswith('.' + domain):
+                        return True
+            return False
+
+        try:
+            client = await tab.context.new_cdp_session(tab)
+            async def guard(event):
+                request = {'requestId': event['requestId']}
+                if allowed(event['request']['url']):
+                    await client.send('Fetch.continueRequest', request)
+                else:
+                    await client.send('Fetch.failRequest', dict(request, errorReason='BlockedByClient'))
+
+            client.on('Fetch.requestPaused', guard)
+            await client.send('Fetch.enable', {'patterns': [{'resourceType': 'Document'}]})
+        except Exception:
+            # Scrapling logs page_setup errors and otherwise continues navigating.
+            await tab.close()
+            raise
+
+    async def wait_for_content(tab):
+        # Long-lived network connections need not block a rendered article.
+        await tab.wait_for_function(
+            r"""() => {
+                const text = document.body?.innerText.trim();
+                return !!text && !/^(loading( (page|content|data))?|please wait|正在加载|加载中|请稍候)[.。…\s]*$/i.test(text);
+            }""",
+            timeout=5000,
+        )
+
+    # Cancellation unwinds the context manager and closes only the session's pages.
+    if os.name == 'posix':
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    async with AsyncRemoteSession(
+        cdp_url=os.environ.pop('PI_WEBFETCH_CDP_URL'),
+        new_context=not reuse,
+        retries=1,
+        timeout=12000,
+    ) as session:
+        return await session.fetch(
+            url, network_idle=False, page_action=wait_for_content, wait=500,
+            page_setup=restrict_navigation if reuse else None,
+        )
+
+
 def fetch_with_strategy(strategy):
     if strategy == 'fetcher':
         return Fetcher.get(url)
     if strategy == 'stealthy':
         return StealthyFetcher.fetch(url, network_idle=True, wait=3000)
+    if strategy == 'remote':
+        import asyncio
+        try:
+            return asyncio.run(fetch_remote())
+        except ImportError:
+            raise RuntimeError('RemoteSession requires a compatible Scrapling installation (tested with 0.5.4).') from None
+        except Exception as exc:
+            # Browser driver errors can include the complete authenticated CDP URL.
+            raise RuntimeError(f'RemoteSession failed ({type(exc).__name__}). Check the CDP endpoint and browser availability.') from None
     raise RuntimeError(f'Unknown strategy: {strategy}')
 
 
@@ -161,7 +244,6 @@ function parseResultJson(raw: string, fallback: ScraplingFetchResult): Scrapling
     mode: normalizeMode(parsed.mode),
     content: typeof parsed.content === 'string' ? parsed.content : undefined,
     contentLength: typeof parsed.contentLength === 'number' ? parsed.contentLength : undefined,
-    outputPath: fallback.outputPath,
     errors: Array.isArray(parsed.errors) ? (parsed.errors as ScraplingError[]) : fallback.errors,
   };
 }
@@ -213,7 +295,24 @@ export async function runScraplingFetch(
   const url = normalizeUrl(options.url);
   const mode = normalizeMode(options.mode);
   const strategies = options.strategies?.length ? options.strategies : strategiesForUrl(url);
-  const strategyReason = strategyReasonForUrl(url);
+  const remote = strategies.includes('remote');
+  const domains = normalizeDomains(options.remoteSession?.preferredDomains);
+  const reuse =
+    remote && options.remoteSession?.reuseContext === true && isPreferredDomain(url, domains);
+  const strategyReason = remote
+    ? reuse
+      ? 'RemoteSession using the existing browser context.'
+      : 'RemoteSession using an isolated browser context.'
+    : strategyReasonForUrl(url);
+
+  if (remote && !options.remoteSession?.cdpUrl) {
+    return {
+      ok: false,
+      url,
+      mode,
+      errors: [{ strategy: 'remote', error: 'RemoteSession requires an explicit CDP endpoint.' }],
+    };
+  }
 
   if (mode === 'json') {
     return {
@@ -228,6 +327,10 @@ export async function runScraplingFetch(
     phase: 'starting',
     message: `starting scrapling shell (${strategies.join(' → ')})`,
   });
+  const timeoutMs = strategies.reduce(
+    (sum, strategy) => sum + SCRAPLING_COMMAND_TIMEOUT_MS[strategy],
+    0,
+  );
   const tempDir = await mkdtemp(join(tmpdir(), 'pi-webfetch-'));
   const outputPath = join(tempDir, 'scrapling-result.json');
 
@@ -235,7 +338,6 @@ export async function runScraplingFetch(
     ok: false,
     url,
     mode,
-    outputPath,
     strategyReason,
     errors: [],
   };
@@ -247,8 +349,12 @@ export async function runScraplingFetch(
       {
         cwd: options.cwd,
         signal: options.signal,
-        timeoutMs: SCRAPLING_COMMAND_TIMEOUT_MS,
+        timeoutMs,
+        gracefulShutdownMs: remote ? 1500 : undefined,
         env: {
+          PI_WEBFETCH_CDP_URL: remote ? options.remoteSession?.cdpUrl : undefined,
+          PI_WEBFETCH_REUSE_CONTEXT: reuse ? '1' : '0',
+          PI_WEBFETCH_DOMAINS: reuse ? JSON.stringify(domains) : '[]',
           PI_WEBFETCH_URL: url,
           PI_WEBFETCH_MODE: mode,
           PI_WEBFETCH_STRATEGIES: JSON.stringify(strategies),
@@ -263,8 +369,9 @@ export async function runScraplingFetch(
 
     const fileResult = {
       ...(await readScraplingResult(outputPath, fallback)),
-      stdout: processResult.stdout,
-      stderr: processResult.stderr,
+      // Driver diagnostics may contain credentials even when Python catches the error.
+      stdout: remote ? undefined : processResult.stdout,
+      stderr: remote ? undefined : processResult.stderr,
     };
     const firstStrategy = strategies[0];
 
@@ -276,7 +383,7 @@ export async function runScraplingFetch(
       return withScraplingError(
         fileResult,
         firstStrategy,
-        `scrapling command timed out after ${SCRAPLING_COMMAND_TIMEOUT_MS} ms`,
+        `scrapling command timed out after ${timeoutMs} ms`,
       );
     }
 
@@ -295,5 +402,7 @@ export async function runScraplingFetch(
       strategies[0],
       error instanceof Error ? error.message : String(error),
     );
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
   }
 }

@@ -1,17 +1,18 @@
 # Scrapling 抓取逻辑
 
-本文记录 `webfetch` 在非 GitHub、非 YouTube URL 上使用 Scrapling 的抓取流程。
+GitHub 和 Gist 使用 `gh`，YouTube 和 Bilibili 视频使用 `yt-dlp`。其余 URL 由 `extensions/pipeline.ts` 调度。
 
-## 适用范围
+## 原生 HTTP 和回退
 
-当 URL 满足以下条件时，会走 Scrapling：
+默认先用 `fetch` 请求一次，按响应类型处理。Markdown 模式会在 Accept 中优先请求 `text/markdown`。
 
-- URL 协议是 `http://` 或 `https://`
-- 不是 GitHub / Gist URL
-- 不是 YouTube 或 Bilibili 视频 URL
-- HTTP 响应的 `Content-Type` 不是受支持的图片格式
+- 图片直接返回，上限 20 MiB。原生文档读取上限为 8 MiB。
+- Markdown、纯文本和 JSON 可以直接读取。显式 `json` 模式要求 JSON 媒体类型和合法 JSON，不交给 Scrapling。
+- HTML 默认直接交给 Defuddle。显式 `html` 和 `text` 模式用 LinkeDOM 清理和提取正文。
+- 请求或转换失败、内容为空、Markdown 命中明显验证页或 JavaScript 占位提示时，尝试 Scrapling。HTTP 404 和 410 直接结束。
+- 站点映射指定仅使用浏览器时，网页抓取跳过原生 HTTP。
 
-GitHub URL 会走 `gh`，YouTube 和 Bilibili 视频 URL 会走 `yt-dlp`。一般 URL 会先探测响应类型；`image/avif`、`image/gif`、`image/jpeg`、`image/png` 和 `image/webp` 会直接作为图片下载（上限 20 MiB），不会交给 Scrapling 抽取。
+普通网页共享 60 秒预算，原生请求 10 秒，Fetcher 15 秒，StealthyFetcher 30 秒。取消会终止抓取并阻止后续尝试。每次 Scrapling 调用结束后清理中间目录，截断时另存的完整输出保留。
 
 ## 执行命令
 
@@ -48,12 +49,6 @@ Convertor._extract_content(page, extraction_type=mode, main_content_only=True)
 - `markdown`
 - `html`
 - `text`
-
-`json` mode 不支持 Scrapling 路由。如果非 YouTube URL 请求 `mode: "json"`，会直接返回失败：
-
-```text
-json mode is only supported by yt-dlp routes.
-```
 
 ## Defuddle 默认行为
 
@@ -102,6 +97,22 @@ Scrapling 0.5 之后只有两种策略：浏览器后端收敛到 patchright 一
 fetcher -> stealthy
 ```
 
+### 可选的 RemoteSession
+
+仅全局 `webfetch.remoteSession.cdpUrl` 可以启用远程抓取，支持 HTTP(S) 和 WS(S) 浏览器端点。单次 20 秒，总预算 80 秒。JSON、GitHub 和视频路由不变。
+
+- `preferredDomains` 接受主机名数组，匹配域名本身及其子域名。命中时先尝试一次 `remote`，失败后沿用原有策略。若改用公开内容，结果会提示可能不完整。
+- 只有名单命中并明确设置 `reuseContext: true` 才会复用默认上下文。共享标签页通过 CDP 拦截名单外的文档导航和跳转，不限制所有子资源请求。
+- 未命中或名单为空时，原有策略优先，最后才用隔离的 `remote`。项目设置不能更改名单或登录态。
+
+使用 Scrapling 0.5.4 的 `AsyncRemoteSession`。等待可见正文最多 5 秒，随后留出 500 毫秒供页面更新。沿用相同的质量判断和 MCP 引导。端点只经子进程环境传入，远程驱动的原始日志不返回给模型。
+
+用临时 Chromium 验证隔离、复用、取消和标签页清理：
+
+```bash
+WEBFETCH_TEST_CHROMIUM=/path/to/chromium bun test --timeout 45000 tests/remote.test.ts
+```
+
 ### 为什么没有 `dynamic` 策略
 
 Scrapling 0.4 的 `DynamicFetcher` 走纯 Playwright，`StealthyFetcher` 走 patchright。0.5
@@ -126,7 +137,7 @@ Scrapling 0.4 的 `DynamicFetcher` 走纯 Playwright，`StealthyFetcher` 走 pat
 2. HTTP status 不是 `>= 400`
 3. `_extract_content` 返回非空内容
 4. 如果启用 Defuddle，Defuddle 转 Markdown 成功且非空
-5. 如果启用质量判断，LLM 判断内容可用
+5. Markdown 通过本地规则检查，且未被可选的 LLM 判断为不可用
 
 失败会记录到 `errors`，然后尝试下一个策略。
 
@@ -196,11 +207,9 @@ extracting: scrapling fetcher — extracting html with fetcher
 spawn scrapling ENOENT
 ```
 
-最终工具会返回失败结果，并提示：
+当网页策略全部失败时，错误正文会引导 Agent 通过直接工具或 codemode 查找 Chrome DevTools MCP，并建议在新后台标签页读取快照。插件只返回 `details.fallback` 建议，不会直接操作浏览器。取消、404/410、JSON 错误和下载大小限制不会触发该建议。
 
-```text
-Fallback fetch uses Scrapling + Defuddle. Make sure Scrapling is available via `scrapling shell -L warning -c "print('ok')"`.
-```
+HTTP 200 也可能是加载占位、登录提示或纯导航。匹配明确特征时继续下一策略，直到取得可用正文或耗尽策略。
 
 失败结果会设置：
 

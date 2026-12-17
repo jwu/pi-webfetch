@@ -25,7 +25,7 @@ Or via local path in `~/.pi/agent/settings.json` while developing:
 
 ## Requirements
 
-- pi `0.84.x`
+- pi `>=1.6.0`
 - Node.js `>=22.19.0`
 
 Install the optional CLI tools for the URL types you want to support:
@@ -33,7 +33,8 @@ Install the optional CLI tools for the URL types you want to support:
 | URL type | Required executable | Notes |
 |---|---|---|
 | Direct images | none | Detected by response `Content-Type`; JPEG, PNG, WebP, GIF, and AVIF up to 20 MiB |
-| General web pages | `scrapling` | Used for non-GitHub, non-video, non-image URLs |
+| Static pages, Markdown, text and JSON | none | Native HTTP fetch with bundled HTML extraction |
+| Dynamic pages and fallback | `scrapling` | Used when native extraction fails, for browser-only sites, or for HTML to Markdown with Defuddle disabled |
 | GitHub / Gist | `gh` | Must be installed and authenticated for private or rate-limited content |
 | YouTube / Bilibili videos | `yt-dlp` | Used for video metadata and transcripts; YouTube playlists and channels are also supported |
 
@@ -48,7 +49,7 @@ Fetch and clean an HTTP(S) URL.
 | Parameter | Type | Default | Description |
 |---|---:|---:|---|
 | `url` | string | required | HTTP(S) URL to inspect and fetch |
-| `mode` | `markdown` \| `html` \| `text` \| `json` | `markdown` | Output mode. `json` is supported for YouTube results. |
+| `mode` | `markdown` \| `html` \| `text` \| `json` | `markdown` | Use `json` for JSON endpoints and yt-dlp metadata. |
 
 Examples:
 
@@ -80,7 +81,13 @@ For a general URL whose HTTP response declares `image/avif`, `image/gif`, `image
 
 ### General web pages
 
-Default output is readable Markdown. You can request raw-ish cleaned HTML or plain text with `mode: "html"` or `mode: "text"`.
+The default request prefers Markdown. A single GET can return Markdown, plain text, JSON, an image, or HTML. For HTML, Defuddle extracts Markdown from the original response. Use `mode: "html"` for cleaned HTML or `mode: "text"` for plain text. Cleaned HTML is intended for reading and should be treated as untrusted input.
+
+Use `mode: "json"` for JSON endpoints. The response must have an `application/json` or `+json` media type and parse as JSON. Successful JSON output has no metadata header. Truncated output includes a path to the complete JSON file.
+
+If a request fails, extraction is empty, or Markdown looks like a challenge page, webfetch tries Scrapling Fetcher and then StealthyFetcher. X, Twitter and Shadertoy go directly to the browser for page extraction. HTTP 404 and 410 stop retries. The native request has a 10-second timeout and an 8 MiB document limit. Scrapling strategies use 15 and 30 seconds respectively. General page requests share a 60-second budget.
+
+When page extraction is exhausted, the failed tool result recommends Chrome DevTools MCP if available, including through codemode. The agent can open a new background tab, inspect a snapshot and close that tab. The plugin does not open Chrome itself. Cancellation, HTTP 404/410 and JSON errors do not request browser fallback.
 
 ### GitHub URLs
 
@@ -133,11 +140,41 @@ Add `webfetch` settings to `.pi/settings.json` (project) or `~/.pi/agent/setting
 
 Project settings override global settings after the project has been trusted by pi.
 
+### Optional Chrome RemoteSession
+
+Webfetch can connect to an existing Chromium browser through the Chrome DevTools Protocol (CDP). This requires Scrapling with AsyncRemoteSession support (tested on 0.5.4). It is disabled unless you set a CDP endpoint in **global** `~/.pi/agent/settings.json`. Project settings cannot enable or override it.
+
+```json
+{
+  "webfetch": {
+    "remoteSession": {
+      "cdpUrl": "http://127.0.0.1:9222",
+      "reuseContext": true,
+      "preferredDomains": ["docs.example.org", "zhihu.com"]
+    }
+  }
+}
+```
+
+Use the browser's HTTP debugging address or browser WebSocket endpoint (`ws://` or `wss://`). The example port is illustrative. Webfetch does not start Chrome or read MCP credentials. Keep the endpoint private.
+
+| Requested page | First attempt | Browser context |
+|---|---|---|
+| Listed domain or subdomain, `reuseContext: true` | RemoteSession | Existing default context |
+| Listed domain or subdomain, `reuseContext: false` (default) | RemoteSession | Isolated |
+| Other sites or no valid entries | Normal site strategy | Isolated RemoteSession only as a final fallback |
+
+Use hostnames without a scheme, wildcard, port or path. Each entry covers all its subdomains, so prefer specific hosts on shared services. An empty or omitted list disables login reuse even with `reuseContext: true`. JSON mode and dedicated GitHub/video routes keep their usual behavior. If a preferred attempt fails, webfetch can return public content with a warning that it may be incomplete.
+
+The shared tab blocks document navigations outside the list, including redirects. The list does not restrict every subresource, background request or popup. Use a dedicated profile for trusted sites. Pages can change session state, and the agent and any enabled quality judge can receive signed-in content. RemoteSession opens its own tab and closes it on exit.
+
+With RemoteSession configured, the page budget increases from 60 to 80 seconds, including up to 20 seconds for the remote attempt. If the page is still unusable, the tool recommends browser MCP as before. Remove `remoteSession` to disable it.
+
 ### Settings
 
 | Setting | Default | Description |
 |---|---:|---|
-| `webfetch.useDefuddle` | `true` | Use Defuddle to convert cleaned HTML to Markdown for general web pages. Set `false` to use Scrapling Markdown directly. |
+| `webfetch.useDefuddle` | `true` | Convert HTML to Markdown with Defuddle. Set `false` to extract Markdown from HTML with Scrapling instead. Direct Markdown responses need no conversion. |
 | `webfetch.qualityJudge` | `false` | Ask a model to reject unusable fetched Markdown, such as boilerplate, captcha/challenge pages, or unrelated content. |
 | `webfetch.qualityJudgeModel` | current pi model | Optional judge model in `provider/model` form. |
 | `webfetch.qualityJudgeThinkLevel` | `off` | Optional judge thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. |

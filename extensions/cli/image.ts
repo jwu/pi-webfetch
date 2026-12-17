@@ -51,11 +51,14 @@ function contentLength(response: Response): number | undefined {
   return Number.isSafeInteger(length) ? length : undefined;
 }
 
-async function discardBody(response: Response): Promise<void> {
+export async function discardBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
-async function readBody(response: Response, maxBytes: number): Promise<Uint8Array | undefined> {
+export async function readBody(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array | undefined> {
   if (!response.body) return new Uint8Array();
 
   const reader = response.body.getReader();
@@ -87,7 +90,7 @@ async function readBody(response: Response, maxBytes: number): Promise<Uint8Arra
  */
 export async function runImageFetch(options: ImageFetchOptions): Promise<ImageFetchResult> {
   const url = normalizeUrl(options.url);
-  const maxBytes = options.maxBytes ?? MAX_IMAGE_BYTES;
+  options.signal?.throwIfAborted();
   const fetchImpl = options.fetchImpl ?? fetch;
 
   let response: Response;
@@ -98,9 +101,17 @@ export async function runImageFetch(options: ImageFetchOptions): Promise<ImageFe
       headers: { Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8' },
     });
   } catch {
+    options.signal?.throwIfAborted();
     return undefined;
   }
+  return readImageResponse(response, url, options.maxBytes);
+}
 
+export async function readImageResponse(
+  response: Response,
+  url: string,
+  maxBytes = MAX_IMAGE_BYTES,
+): Promise<ImageFetchResult> {
   const mimeType = contentType(response);
   if (!response.ok || !mimeType || !SUPPORTED_IMAGE_TYPES.has(mimeType)) {
     await discardBody(response);

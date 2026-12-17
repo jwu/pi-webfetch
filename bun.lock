@@ -6,6 +6,7 @@
       "name": "@johnnywu/pi-webfetch",
       "dependencies": {
         "defuddle": "^0.18.1",
+        "linkedom": "0.18.12",
       },
       "devDependencies": {
         "@commitlint/cli": "^20.5.3",

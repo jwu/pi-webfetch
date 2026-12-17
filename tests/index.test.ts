@@ -27,12 +27,12 @@ function fakeRunner(content = '# Example\n\nFetched content'): WebFetchRunner {
 }
 
 function failingRunner(): WebFetchRunner {
-  return async ({ url, mode }) => ({
+  return async ({ url, mode, strategies }) => ({
     ok: false,
     url,
     mode: mode ?? 'markdown',
     strategyReason: 'test strategy reason',
-    errors: [{ strategy: 'fetcher', error: 'HTTP status 403' }],
+    errors: [{ strategy: strategies?.[0] ?? 'fetcher', error: 'HTTP status 403' }],
     stderr: 'blocked',
   });
 }
@@ -220,11 +220,8 @@ describe('webfetch extension', () => {
     assert.match(tools[0].description, /Scrapling/);
     assert.match(tools[0].description, /gh/);
     assert.ok(tools[0].promptSnippet?.includes('Scrapling'));
-    assert.ok(tools[0].promptGuidelines?.some((line) => line.includes('github.com')));
-    assert.ok(tools[0].promptGuidelines?.some((line) => line.includes('scrapling shell')));
-    assert.ok(tools[0].promptGuidelines?.some((line) => line.includes('useDefuddle')));
     assert.ok(tools[0].promptGuidelines?.some((line) => line.includes('Full output')));
-    assert.ok(tools[0].promptGuidelines?.some((line) => line.includes('qualityJudge')));
+    assert.ok(tools[0].promptGuidelines?.some((line) => line.includes('json')));
   });
 
   it('routes GitHub URLs to gh', async () => {
@@ -475,7 +472,22 @@ describe('webfetch extension', () => {
   });
 
   it('returns a clear error for json mode on Scrapling routes', async () => {
-    const tool = createWebFetchTool();
+    const tool = createWebFetchTool(
+      undefined,
+      () => ({}),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async ({ url }) => ({
+        kind: 'failure',
+        url,
+        finalUrl: url,
+        status: 200,
+        terminal: true,
+        error: 'Expected a JSON response, received text/html.',
+      }),
+    );
     const result = await tool.execute(
       'call-1',
       { url: 'https://example.com', mode: 'json' },
@@ -485,7 +497,7 @@ describe('webfetch extension', () => {
     );
 
     assert.equal('isError' in result, false);
-    assert.match(result.content[0].text, /json mode is only supported by yt-dlp routes/);
+    assert.match(result.content[0].text, /Expected a JSON response/);
   });
 
   it('returns fetched Scrapling content from the runner', async () => {
@@ -762,8 +774,10 @@ describe('webfetch extension', () => {
         completeCalls += 1;
         assert.equal(selectedModel, model);
         assert.match(JSON.stringify(context), /Fetched Markdown sample/);
+        const signal = (options as { signal: AbortSignal }).signal;
+        assert.ok(signal instanceof AbortSignal);
         assert.deepEqual(options, {
-          signal: undefined,
+          signal,
           maxTokens: 200,
           cacheRetention: 'none',
           reasoningEffort: 'high',
@@ -873,14 +887,16 @@ describe('webfetch extension', () => {
       );
     }
 
+    assert.ok(calls[0].options.signal instanceof AbortSignal);
     assert.deepEqual(calls[0]?.options, {
-      signal: undefined,
+      signal: calls[0].options.signal,
       maxTokens: 200,
       cacheRetention: 'none',
       thinking: { enabled: true, level: 'MEDIUM' },
     });
+    assert.ok(calls[1].options.signal instanceof AbortSignal);
     assert.deepEqual(calls[1]?.options, {
-      signal: undefined,
+      signal: calls[1].options.signal,
       maxTokens: 200,
       cacheRetention: 'none',
       thinkingEnabled: false,
@@ -920,6 +936,12 @@ describe('webfetch extension', () => {
       contentLength: '<article>HTML</article>'.length,
       phase: 'failed',
       currentStrategy: 'stealthy',
+      fallback: {
+        recommended: true,
+        provider: 'browser-mcp',
+        reason: 'exhausted-strategies',
+        url: 'https://example.com',
+      },
       errors: [
         { strategy: 'fetcher', error: 'defuddle: defuddle exploded' },
         { strategy: 'stealthy', error: 'defuddle: defuddle exploded' },
@@ -1069,6 +1091,8 @@ describe('webfetch extension', () => {
     assert.equal('isError' in result, false);
     assert.match(result.content[0].text, /Web fetch failed/);
     assert.match(result.content[0].text, /HTTP status 403/);
+    assert.match(result.content[0].text, /Chrome DevTools MCP/);
+    assert.match(result.content[0].text, /codemode/);
     assert.deepEqual(result.details, {
       url: 'https://example.com',
       finalUrl: undefined,
@@ -1081,7 +1105,16 @@ describe('webfetch extension', () => {
       useDefuddle: false,
       contentLength: undefined,
       phase: 'failed',
-      errors: [{ strategy: 'fetcher', error: 'HTTP status 403' }],
+      fallback: {
+        recommended: true,
+        provider: 'browser-mcp',
+        reason: 'exhausted-strategies',
+        url: 'https://example.com',
+      },
+      errors: [
+        { strategy: 'fetcher', error: 'HTTP status 403' },
+        { strategy: 'stealthy', error: 'HTTP status 403' },
+      ],
     });
   });
 });

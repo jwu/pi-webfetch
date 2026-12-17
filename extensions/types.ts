@@ -1,7 +1,7 @@
 export const DEFAULT_MODE = 'markdown' as const;
 
 export type ExtractionMode = 'markdown' | 'html' | 'text' | 'json';
-export type FetchStrategy = 'fetcher' | 'stealthy';
+export type FetchStrategy = 'fetcher' | 'stealthy' | 'remote';
 export type FetcherName = FetchStrategy | 'gh' | 'yt-dlp';
 
 export interface SiteStrategyMapping {
@@ -31,7 +31,14 @@ export type QualityJudgeThinkLevel =
   | 'xhigh'
   | 'max';
 
+export interface RemoteSessionSettings {
+  cdpUrl: string;
+  reuseContext?: boolean;
+  preferredDomains?: string[];
+}
+
 export interface WebFetchSettings {
+  remoteSession?: RemoteSessionSettings;
   useDefuddle?: boolean;
   qualityJudge?: boolean;
   qualityJudgeModel?: string;
@@ -61,6 +68,7 @@ export interface WebFetchOptions {
   cwd: string;
   signal?: AbortSignal;
   strategies?: FetchStrategy[];
+  remoteSession?: RemoteSessionSettings;
   onProgress?: (progress: WebFetchProgress) => void;
 }
 

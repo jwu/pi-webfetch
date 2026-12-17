@@ -108,6 +108,41 @@ describe('readWebFetchSettings', () => {
     });
   });
 
+  it('accepts CDP endpoints only from global settings and defaults to isolation', () => {
+    const cdpUrl = 'http://127.0.0.1:9222';
+    writeProjectSettings({
+      webfetch: {
+        remoteSession: {
+          cdpUrl: 'ws://project/',
+          reuseContext: true,
+          preferredDomains: ['evil.example'],
+        },
+      },
+    });
+    assert.equal(readWebFetchSettings(cwd!, true).remoteSession, undefined);
+    writeGlobalSettings({ webfetch: { remoteSession: { cdpUrl } } });
+    assert.deepEqual(readWebFetchSettings(cwd!, true).remoteSession, {
+      cdpUrl,
+      reuseContext: false,
+      preferredDomains: [],
+    });
+    writeGlobalSettings({
+      webfetch: {
+        remoteSession: {
+          cdpUrl: 'wss://browser.example/cdp',
+          reuseContext: true,
+          preferredDomains: ['Docs.Example.COM', 'docs.example.com', '*', 42],
+        },
+      },
+    });
+    assert.equal(readWebFetchSettings(cwd!, false).remoteSession?.reuseContext, true);
+    assert.deepEqual(readWebFetchSettings(cwd!, true).remoteSession?.preferredDomains, [
+      'docs.example.com',
+    ]);
+    writeGlobalSettings({ webfetch: { remoteSession: { cdpUrl: 'file:///tmp/browser' } } });
+    assert.equal(readWebFetchSettings(cwd!, false).remoteSession, undefined);
+  });
+
   it('does not support dotted setting keys', () => {
     writeGlobalSettings({ 'webfetch.useDefuddle': true });
     assert.deepEqual(readWebFetchSettings(cwd!, false), {});
@@ -880,6 +915,19 @@ describe('buildScraplingShellCode', () => {
 });
 
 describe('convertHtmlWithDefuddle', () => {
+  it('preserves repeated inline author credits on a collection page', async () => {
+    const rows = Array.from(
+      { length: 6 },
+      (_, i) =>
+        `<div class="quote"><span>“A complete paragraph for the collection of original thoughts number ${i}.”</span><span>by <small class="author">Author ${i}</small></span></div>`,
+    );
+    const md = await convertHtmlWithDefuddle(
+      '<body><main>' + rows.join('') + '</main></body>',
+      'https://example.com/collection',
+    );
+    assert.match(md, /Author 0/);
+    assert.match(md, /Author 5/);
+  });
   it('converts HTML to markdown with Defuddle', async () => {
     const markdown = await convertHtmlWithDefuddle(
       '<!doctype html><html><body><article><h1>Hello</h1><p>World</p></article></body></html>',
