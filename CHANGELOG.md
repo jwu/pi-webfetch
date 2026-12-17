@@ -1,3 +1,10 @@
+# [3.1.0](https://github.com/jwu/pi-webfetch/compare/v3.0.1...v3.1.0) (2026-12-17)
+
+
+### Features
+
+* **webfetch:** 支持原生 HTTP 抓取和按域名复用 Chrome 登录态 ([6947978](https://github.com/jwu/pi-webfetch/commit/6947978ba9878ec734874ca2ff738d1e08b488cb))
+
 ## [3.0.1](https://github.com/jwu/pi-webfetch/compare/v3.0.0...v3.0.1) (2026-11-21)
 
 
