@@ -1,3 +1,10 @@
+## [3.1.1](https://github.com/jwu/pi-webfetch/compare/v3.1.0...v3.1.1) (2026-12-29)
+
+
+### Performance Improvements
+
+* limit syntax highlighting to the visible web preview ([9faa0ba](https://github.com/jwu/pi-webfetch/commit/9faa0bab345f95f67d9ca23da41b8219d530d860))
+
 # [3.1.0](https://github.com/jwu/pi-webfetch/compare/v3.0.1...v3.1.0) (2026-12-17)
 
 
