@@ -66,9 +66,7 @@ function formatTreeLines(lines: string[], theme: any): string {
     .join('\n');
 }
 
-function renderOutputLines(output: string, theme: any): string[] {
-  return output.split('\n').map((line) => theme.fg('toolOutput', line));
-}
+const MAX_PREVIEW_LINES = 20;
 
 function getCollapsedPreviewOutput(output: string): string {
   if (!output.startsWith('URL: ')) return output;
@@ -102,22 +100,15 @@ export function renderWebFetchResult(
 
   let text = formatTreeLines(summaryLines, theme);
 
-  if (!options.expanded) {
-    if (output) {
-      const previewOutput = getCollapsedPreviewOutput(output);
-      const rawLines = previewOutput.split('\n');
-      const renderedLines = renderOutputLines(previewOutput, theme);
-      const maxPreviewLines = 20;
-      const previewLines = renderedLines.slice(0, maxPreviewLines);
-      const remaining = rawLines.length - previewLines.length;
-      text += `\n\n${previewLines.join('\n')}`;
-
-      if (remaining > 0) {
-        text += theme.fg('muted', `\n... (${remaining} more lines, ctrl+o to expand)`);
-      }
+  if (output) {
+    const body = options.expanded ? output : getCollapsedPreviewOutput(output);
+    const lines = body.split('\n');
+    const remaining = options.expanded ? 0 : Math.max(0, lines.length - MAX_PREVIEW_LINES);
+    if (remaining) lines.length = MAX_PREVIEW_LINES;
+    text += `\n\n${lines.map((line) => theme.fg('toolOutput', line)).join('\n')}`;
+    if (remaining) {
+      text += theme.fg('muted', `\n... (${remaining} more lines, ctrl+o to expand)`);
     }
-  } else if (output) {
-    text += `\n\n${renderOutputLines(output, theme).join('\n')}`;
   }
 
   // ToolExecutionComponent renders image content blocks after this card. Rendering one

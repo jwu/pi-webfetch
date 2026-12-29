@@ -1040,6 +1040,41 @@ describe('webfetch extension', () => {
     assert.match(text, /\[toolOutput\]\*\*bold\*\*\[\/toolOutput\]/);
   });
 
+  it('colors only visible lines and counts trailing blank lines in a collapsed preview', async () => {
+    const body = Array.from({ length: 999 }, (_, i) => `行 ${i + 1}`).join('\n') + '\n';
+    const tool = createWebFetchTool(fakeRunner(body));
+    const result = await tool.execute(
+      'call-1',
+      { url: 'https://example.com' },
+      undefined,
+      undefined,
+      webFetchContext(),
+    );
+    const colored: string[] = [];
+    const theme = {
+      ...mockTheme(),
+      fg(color: string, text: string) {
+        if (color === 'toolOutput') colored.push(text);
+        return text;
+      },
+    };
+    const render = (expanded: boolean) => {
+      colored.length = 0;
+      return tool
+        .renderResult(result, { expanded, isPartial: false }, theme)
+        .render(120)
+        .join('\n');
+    };
+    const collapsed = render(false);
+    assert.deepEqual(colored, body.split('\n').slice(0, 20));
+    assert.match(collapsed, /980 more lines/);
+    const expanded = render(true);
+    assert.match(expanded, /URL: https:\/\/example.com/);
+    assert.match(expanded, /行 999/);
+    assert.deepEqual(colored.slice(-1000), body.split('\n'));
+    assert.equal(render(false), collapsed);
+  });
+
   it('renders compact call and expandable result output', async () => {
     const longOutput = Array.from({ length: 80 }, (_, index) => `line ${index + 1}`).join('\n');
     const tool = createWebFetchTool(fakeRunner(longOutput));
